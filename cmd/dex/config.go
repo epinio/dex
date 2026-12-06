@@ -171,6 +171,21 @@ type OAuth2 struct {
 	AlwaysShowLoginScreen bool `json:"alwaysShowLoginScreen"`
 	// This is the connector that can be used for password grant
 	PasswordConnector string `json:"passwordConnector"`
+	// PasswordLoginThrottle throttles failed password logins per username.
+	PasswordLoginThrottle PasswordLoginThrottle `json:"passwordLoginThrottle"`
+}
+
+// PasswordLoginThrottle configures throttling of failed password logins.
+type PasswordLoginThrottle struct {
+	// MaxFailures is the number of failed logins for a username within Window
+	// before further failures are delayed. 0 uses the default (10). Negative
+	// disables throttling.
+	MaxFailures int `json:"maxFailures"`
+	// Window is a duration such as "15m". Defaults to "15m".
+	Window string `json:"window"`
+	// Delay is a duration such as "2s", applied to failed attempts once a
+	// username is throttled. Defaults to "2s".
+	Delay string `json:"delay"`
 }
 
 // Web is the config format for the HTTP server.
