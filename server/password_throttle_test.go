@@ -220,6 +220,43 @@ func TestLoginThrottleDefaults(t *testing.T) {
 	}
 }
 
+func TestLoginThrottleCapsDelayedAttempts(t *testing.T) {
+	now := time.Unix(1000, 0)
+	throttle, sleeps := testThrottle(PasswordLoginThrottleConfig{MaxFailures: 1, Window: time.Minute, Delay: time.Second}, &now)
+	pc := wrapPasswordConnector(&fakePasswordConn{user: "alice", pass: "secret"}, throttle).(connector.PasswordConnector)
+
+	// Occupy every delay slot, as if that many failed attempts were waiting.
+	for i := 0; i < cap(throttle.delaySlots); i++ {
+		throttle.delaySlots <- struct{}{}
+	}
+
+	ok, err := loginWith(t, pc, "alice", "wrong")
+	if ok || err != nil {
+		t.Fatalf("attempt over the cap: want rejected without error, got ok=%v err=%v", ok, err)
+	}
+	if len(*sleeps) != 0 {
+		t.Fatalf("attempt over the cap must not wait, got sleeps %v", *sleeps)
+	}
+	if got := throttle.failures["alice"].count; got != 1 {
+		t.Fatalf("attempt over the cap must still be counted, got %d", got)
+	}
+
+	ok, err = loginWith(t, pc, "alice", "secret")
+	if err != nil || !ok {
+		t.Fatalf("correct password must be honored when the cap is reached, got ok=%v err=%v", ok, err)
+	}
+
+	// Free one slot. The next failure is delayed and releases the slot again.
+	<-throttle.delaySlots
+	loginWith(t, pc, "alice", "wrong")
+	if len(*sleeps) != 1 {
+		t.Fatalf("failure with a free slot should be delayed, got sleeps %v", *sleeps)
+	}
+	if got := len(throttle.delaySlots); got != cap(throttle.delaySlots)-1 {
+		t.Fatalf("delay slot must be released after the wait, %d slots still held", got)
+	}
+}
+
 func TestLoginThrottleSweepsExpiredRecords(t *testing.T) {
 	now := time.Unix(1000, 0)
 	throttle, _ := testThrottle(PasswordLoginThrottleConfig{MaxFailures: 5, Window: time.Minute, Delay: time.Second}, &now)

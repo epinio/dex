@@ -13,6 +13,11 @@ const (
 	defaultThrottleMaxFailures = 10
 	defaultThrottleWindow      = 15 * time.Minute
 	defaultThrottleDelay       = 2 * time.Second
+
+	// defaultMaxDelayedAttempts caps how many failed attempts may wait at
+	// once. Each delayed request holds a goroutine, so without a cap the
+	// number of held goroutines grows with concurrency.
+	defaultMaxDelayedAttempts = 64
 )
 
 // PasswordLoginThrottleConfig controls throttling of failed password logins.
@@ -48,6 +53,10 @@ type loginThrottle struct {
 	now         func() time.Time
 	sleep       func(context.Context, time.Duration) error
 
+	// delaySlots holds one token per failed attempt currently waiting. A full
+	// channel means the cap is reached.
+	delaySlots chan struct{}
+
 	mu        sync.Mutex
 	failures  map[string]failureRecord
 	lastSweep time.Time
@@ -69,6 +78,7 @@ func newLoginThrottle(c PasswordLoginThrottleConfig, now func() time.Time) *logi
 		delay:       c.Delay,
 		now:         now,
 		sleep:       sleepContext,
+		delaySlots:  make(chan struct{}, defaultMaxDelayedAttempts),
 		failures:    make(map[string]failureRecord),
 	}
 	if t.maxFailures == 0 {
@@ -168,6 +178,14 @@ func (p throttledPassword) Login(ctx context.Context, s connector.Scopes, userna
 	}
 
 	if p.throttle.recordFailure(username) && p.throttle.delay > 0 {
+		select {
+		case p.throttle.delaySlots <- struct{}{}:
+			defer func() { <-p.throttle.delaySlots }()
+		default:
+			// The cap is reached. The failure is counted and rejected without
+			// waiting, so requests are never queued behind the delay.
+			return connector.Identity{}, false, nil
+		}
 		if err := p.throttle.sleep(ctx, p.throttle.delay); err != nil {
 			return connector.Identity{}, false, err
 		}
