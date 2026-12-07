@@ -186,6 +186,10 @@ type PasswordLoginThrottle struct {
 	// Delay is a duration such as "2s", applied to failed attempts once a
 	// username is throttled. Defaults to "2s".
 	Delay string `json:"delay"`
+	// MaxDelayedAttempts caps how many failed attempts may wait at the same
+	// time. Attempts over the cap are rejected without a delay. 0 uses the
+	// default (64). Must not be negative.
+	MaxDelayedAttempts int `json:"maxDelayedAttempts"`
 }
 
 // Web is the config format for the HTTP server.

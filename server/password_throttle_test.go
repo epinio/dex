@@ -231,8 +231,8 @@ func TestLoginThrottleCapsDelayedAttempts(t *testing.T) {
 	}
 
 	ok, err := loginWith(t, pc, "alice", "wrong")
-	if ok || err != nil {
-		t.Fatalf("attempt over the cap: want rejected without error, got ok=%v err=%v", ok, err)
+	if ok || err != ErrPasswordLoginRateLimited {
+		t.Fatalf("attempt over the cap: want ErrPasswordLoginRateLimited, got ok=%v err=%v", ok, err)
 	}
 	if len(*sleeps) != 0 {
 		t.Fatalf("attempt over the cap must not wait, got sleeps %v", *sleeps)
@@ -254,6 +254,25 @@ func TestLoginThrottleCapsDelayedAttempts(t *testing.T) {
 	}
 	if got := len(throttle.delaySlots); got != cap(throttle.delaySlots)-1 {
 		t.Fatalf("delay slot must be released after the wait, %d slots still held", got)
+	}
+}
+
+func TestLoginThrottleMaxDelayedAttemptsIsConfigurable(t *testing.T) {
+	now := time.Unix(1000, 0)
+
+	throttle, _ := testThrottle(PasswordLoginThrottleConfig{MaxDelayedAttempts: 3}, &now)
+	if got := cap(throttle.delaySlots); got != 3 {
+		t.Fatalf("configured cap: want 3, got %d", got)
+	}
+
+	throttle, _ = testThrottle(PasswordLoginThrottleConfig{}, &now)
+	if got := cap(throttle.delaySlots); got != defaultMaxDelayedAttempts {
+		t.Fatalf("default cap: want %d, got %d", defaultMaxDelayedAttempts, got)
+	}
+
+	throttle, _ = testThrottle(PasswordLoginThrottleConfig{MaxDelayedAttempts: -1}, &now)
+	if got := cap(throttle.delaySlots); got != defaultMaxDelayedAttempts {
+		t.Fatalf("negative cap should use default: want %d, got %d", defaultMaxDelayedAttempts, got)
 	}
 }
 

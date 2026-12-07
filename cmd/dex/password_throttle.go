@@ -10,7 +10,13 @@ import (
 // parsePasswordLoginThrottle converts the config block into the server's
 // settings, parsing the duration strings and rejecting invalid values.
 func parsePasswordLoginThrottle(c PasswordLoginThrottle) (server.PasswordLoginThrottleConfig, error) {
-	out := server.PasswordLoginThrottleConfig{MaxFailures: c.MaxFailures}
+	if c.MaxDelayedAttempts < 0 {
+		return server.PasswordLoginThrottleConfig{}, fmt.Errorf("oauth2 passwordLoginThrottle maxDelayedAttempts must not be negative, got %d", c.MaxDelayedAttempts)
+	}
+	out := server.PasswordLoginThrottleConfig{
+		MaxFailures:        c.MaxFailures,
+		MaxDelayedAttempts: c.MaxDelayedAttempts,
+	}
 
 	if c.Window != "" {
 		d, err := time.ParseDuration(c.Window)

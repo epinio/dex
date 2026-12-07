@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,12 @@ const (
 	// number of held goroutines grows with concurrency.
 	defaultMaxDelayedAttempts = 64
 )
+
+// ErrPasswordLoginRateLimited is returned when a failed password login cannot
+// be delayed because the delay cap is full. The attempt is rejected, not
+// accepted or silently treated as an ordinary wrong password, so the throttle
+// stays in force under concurrent load.
+var ErrPasswordLoginRateLimited = errors.New("too many concurrent failed password logins")
 
 // PasswordLoginThrottleConfig controls throttling of failed password logins.
 //
@@ -39,6 +46,12 @@ type PasswordLoginThrottleConfig struct {
 	// Delay is applied to each failed attempt once a username is throttled.
 	// Zero selects the default (2 seconds).
 	Delay time.Duration
+
+	// MaxDelayedAttempts caps how many failed attempts may wait at the same
+	// time, across all usernames. Failed attempts over the cap are rejected
+	// with ErrPasswordLoginRateLimited (HTTP 429) instead of waiting. Zero
+	// selects the default (64). Negative values are treated as the default.
+	MaxDelayedAttempts int
 }
 
 // loginThrottle tracks failed password logins per username.
@@ -78,7 +91,6 @@ func newLoginThrottle(c PasswordLoginThrottleConfig, now func() time.Time) *logi
 		delay:       c.Delay,
 		now:         now,
 		sleep:       sleepContext,
-		delaySlots:  make(chan struct{}, defaultMaxDelayedAttempts),
 		failures:    make(map[string]failureRecord),
 	}
 	if t.maxFailures == 0 {
@@ -93,6 +105,11 @@ func newLoginThrottle(c PasswordLoginThrottleConfig, now func() time.Time) *logi
 	if t.delay < 0 {
 		t.delay = 0
 	}
+	maxDelayed := c.MaxDelayedAttempts
+	if maxDelayed <= 0 {
+		maxDelayed = defaultMaxDelayedAttempts
+	}
+	t.delaySlots = make(chan struct{}, maxDelayed)
 	return t
 }
 
@@ -182,9 +199,11 @@ func (p throttledPassword) Login(ctx context.Context, s connector.Scopes, userna
 		case p.throttle.delaySlots <- struct{}{}:
 			defer func() { <-p.throttle.delaySlots }()
 		default:
-			// The cap is reached. The failure is counted and rejected without
-			// waiting, so requests are never queued behind the delay.
-			return connector.Identity{}, false, nil
+			// The cap is reached. The failure is counted and the attempt is
+			// rejected with ErrPasswordLoginRateLimited. It neither waits nor
+			// falls through to a fast 401, so more concurrent requests cannot
+			// bypass the throttle.
+			return connector.Identity{}, false, ErrPasswordLoginRateLimited
 		}
 		if err := p.throttle.sleep(ctx, p.throttle.delay); err != nil {
 			return connector.Identity{}, false, err
