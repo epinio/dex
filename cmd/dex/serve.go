@@ -356,8 +356,14 @@ func runServe(options serveOptions) error {
 		return fmt.Errorf("unknown signer type %q", c.Signer.Type)
 	}
 
+	throttle, err := parsePasswordLoginThrottle(c.OAuth2.PasswordLoginThrottle)
+	if err != nil {
+		return err
+	}
+
 	serverConfig := server.Config{
 		AllowedGrantTypes:          c.OAuth2.GrantTypes,
+		PasswordLoginThrottle:      throttle,
 		SupportedResponseTypes:     c.OAuth2.ResponseTypes,
 		SkipApprovalScreen:         c.OAuth2.SkipApprovalScreen,
 		AlwaysShowLoginScreen:      c.OAuth2.AlwaysShowLoginScreen,
