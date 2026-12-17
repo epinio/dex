@@ -106,6 +106,10 @@ type Config struct {
 	// If set, the server will use this connector to handle password grants
 	PasswordConnector string
 
+	// PasswordLoginThrottle throttles failed password logins per username.
+	// It applies to the browser login form and the password grant.
+	PasswordLoginThrottle PasswordLoginThrottleConfig
+
 	GCFrequency time.Duration // Defaults to 5 minutes
 
 	// If specified, the server will use this function for determining time.
@@ -188,6 +192,9 @@ type Server struct {
 
 	// Used for password grant
 	passwordConnector string
+
+	// Throttles failed password logins per username. Nil when disabled.
+	passwordThrottle *loginThrottle
 
 	supportedResponseTypes map[string]bool
 
@@ -311,6 +318,7 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		now:                    now,
 		templates:              tmpls,
 		passwordConnector:      c.PasswordConnector,
+		passwordThrottle:       newLoginThrottle(c.PasswordLoginThrottle, now),
 		logger:                 c.Logger,
 		signer:                 c.Signer,
 	}
@@ -738,7 +746,7 @@ func (s *Server) OpenConnector(conn storage.Connector) (Connector, error) {
 
 	connector := Connector{
 		ResourceVersion: conn.ResourceVersion,
-		Connector:       c,
+		Connector:       wrapPasswordConnector(c, s.passwordThrottle),
 	}
 	s.mu.Lock()
 	s.connectors[conn.ID] = connector
