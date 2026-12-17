@@ -276,6 +276,107 @@ func TestLoginThrottleMaxDelayedAttemptsIsConfigurable(t *testing.T) {
 	}
 }
 
+func TestLoginThrottleBoundsTrackedUsernames(t *testing.T) {
+	now := time.Unix(1000, 0)
+	throttle, _ := testThrottle(PasswordLoginThrottleConfig{MaxFailures: 2, Window: time.Minute, Delay: time.Second}, &now)
+	throttle.maxTracked = 3
+
+	// alice is throttled. The others each fail once, so they are not.
+	throttle.recordFailure("alice")
+	throttle.recordFailure("alice")
+	for i := 0; i < 100; i++ {
+		throttle.recordFailure(string(rune('a'+i%26)) + string(rune('A'+i/26)))
+		if len(throttle.failures) > 3 {
+			t.Fatalf("map grew to %d entries, cap is 3", len(throttle.failures))
+		}
+	}
+	if _, ok := throttle.failures["alice"]; !ok {
+		t.Fatal("a throttled username should be kept while unthrottled ones are available to evict")
+	}
+}
+
+func TestLoginThrottleEvictsUnthrottledFirst(t *testing.T) {
+	now := time.Unix(1000, 0)
+	throttle, _ := testThrottle(PasswordLoginThrottleConfig{MaxFailures: 2, Window: time.Minute, Delay: time.Second}, &now)
+	throttle.maxTracked = 2
+
+	throttle.recordFailure("alice")
+	throttle.recordFailure("alice") // throttled
+	throttle.recordFailure("bob")   // not throttled
+
+	throttle.recordFailure("carol") // map full: bob must go, not alice
+	if _, ok := throttle.failures["alice"]; !ok {
+		t.Fatal("throttled alice must be kept when an unthrottled entry can be evicted")
+	}
+	if _, ok := throttle.failures["bob"]; ok {
+		t.Fatal("unthrottled bob should be evicted first")
+	}
+	if _, ok := throttle.failures["carol"]; !ok {
+		t.Fatal("new username must be tracked")
+	}
+}
+
+func TestLoginThrottleEvictsOldestThrottledWhenFull(t *testing.T) {
+	now := time.Unix(1000, 0)
+	throttle, _ := testThrottle(PasswordLoginThrottleConfig{MaxFailures: 2, Window: time.Minute, Delay: time.Second}, &now)
+	throttle.maxTracked = 2
+
+	throttle.recordFailure("alice")
+	throttle.recordFailure("alice") // throttled, older
+	now = now.Add(time.Second)
+	throttle.recordFailure("bob")
+	throttle.recordFailure("bob") // throttled, newer
+
+	throttle.recordFailure("carol") // every entry throttled: oldest (alice) goes
+	if _, ok := throttle.failures["alice"]; ok {
+		t.Fatal("oldest throttled entry should be evicted when all entries are throttled")
+	}
+	if _, ok := throttle.failures["bob"]; !ok {
+		t.Fatal("newer throttled entry should be kept")
+	}
+	if _, ok := throttle.failures["carol"]; !ok {
+		t.Fatal("new username must be tracked")
+	}
+	if len(throttle.failures) != 2 {
+		t.Fatalf("map should hold 2 entries, got %d", len(throttle.failures))
+	}
+}
+
+// TestLoginThrottleWindowResetStartsFreshCount covers a failure arriving after
+// the window has passed. The cleanup runs on the first call past the window,
+// so the failure must start a fresh count of 1, and the stale record for the
+// same username must not carry over.
+func TestLoginThrottleWindowResetStartsFreshCount(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	now := t0
+	throttle, _ := testThrottle(PasswordLoginThrottleConfig{MaxFailures: 2, Window: time.Minute, Delay: time.Second}, &now)
+
+	throttle.recordFailure("alice") // sweep runs here, window starts at t0
+	throttle.recordFailure("bob")
+
+	// Inside the window: alice is throttled, and no sweep is due yet.
+	now = t0.Add(30 * time.Second)
+	if !throttle.recordFailure("alice") {
+		t.Fatal("alice should be throttled at her second failure inside the window")
+	}
+
+	// Just past the window: the sweep removes the expired records, and alice
+	// starts over.
+	now = t0.Add(time.Minute + time.Second)
+	if throttle.recordFailure("alice") {
+		t.Fatal("a failure past the window must not be throttled")
+	}
+	if got := throttle.failures["alice"].count; got != 1 {
+		t.Fatalf("count after window reset: want 1, got %d", got)
+	}
+	if got := throttle.failures["alice"].windowStart; !got.Equal(now) {
+		t.Fatalf("window should restart at the new failure: want %v, got %v", now, got)
+	}
+	if _, ok := throttle.failures["bob"]; ok {
+		t.Fatal("expired record for bob should be swept")
+	}
+}
+
 func TestLoginThrottleSweepsExpiredRecords(t *testing.T) {
 	now := time.Unix(1000, 0)
 	throttle, _ := testThrottle(PasswordLoginThrottleConfig{MaxFailures: 5, Window: time.Minute, Delay: time.Second}, &now)

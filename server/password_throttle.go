@@ -19,6 +19,11 @@ const (
 	// once. Each delayed request holds a goroutine, so without a cap the
 	// number of held goroutines grows with concurrency.
 	defaultMaxDelayedAttempts = 64
+
+	// defaultMaxTrackedUsernames caps the failure map. Without a cap, every
+	// distinct wrong username adds an entry that is only removed after its
+	// window expires, so a flood of usernames grows memory without limit.
+	defaultMaxTrackedUsernames = 10000
 )
 
 // ErrPasswordLoginRateLimited is returned when a failed password login cannot
@@ -70,6 +75,9 @@ type loginThrottle struct {
 	// channel means the cap is reached.
 	delaySlots chan struct{}
 
+	// maxTracked bounds len(failures). See evictLocked.
+	maxTracked int
+
 	mu        sync.Mutex
 	failures  map[string]failureRecord
 	lastSweep time.Time
@@ -91,6 +99,7 @@ func newLoginThrottle(c PasswordLoginThrottleConfig, now func() time.Time) *logi
 		delay:       c.Delay,
 		now:         now,
 		sleep:       sleepContext,
+		maxTracked:  defaultMaxTrackedUsernames,
 		failures:    make(map[string]failureRecord),
 	}
 	if t.maxFailures == 0 {
@@ -124,6 +133,10 @@ func (t *loginThrottle) recordFailure(username string) bool {
 
 	t.sweepLocked(now)
 
+	if _, tracked := t.failures[key]; !tracked && len(t.failures) >= t.maxTracked {
+		t.evictLocked()
+	}
+
 	r := t.failures[key]
 	if r.count == 0 || now.Sub(r.windowStart) >= t.window {
 		r = failureRecord{windowStart: now}
@@ -153,6 +166,31 @@ func (t *loginThrottle) sweepLocked(now time.Time) {
 			delete(t.failures, key)
 		}
 	}
+}
+
+// evictLocked makes room for one new username once the map is full. It evicts
+// an unthrottled username first, since losing that count costs least. Only
+// when every tracked username is throttled does it evict the oldest throttled
+// one. Evicting a throttled username lets an attacker who floods the map reset
+// that user's throttle, which is the trade-off for keeping new names tracked.
+// Caller must hold t.mu.
+func (t *loginThrottle) evictLocked() {
+	for key, r := range t.failures {
+		if r.count < t.maxFailures {
+			delete(t.failures, key)
+			return
+		}
+	}
+
+	var oldestKey string
+	var oldest time.Time
+	first := true
+	for key, r := range t.failures {
+		if first || r.windowStart.Before(oldest) {
+			oldestKey, oldest, first = key, r.windowStart, false
+		}
+	}
+	delete(t.failures, oldestKey)
 }
 
 // throttledPassword wraps a password connector.
