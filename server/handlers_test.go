@@ -410,6 +410,59 @@ func TestHandlePassword(t *testing.T) {
 	}
 }
 
+// TestHandlePassword_Throttled runs the password grant with throttling enabled.
+// The grant goes through the same wrapped connector as the login form.
+func TestHandlePassword_Throttled(t *testing.T) {
+	ctx := t.Context()
+
+	httpServer, s := newTestServer(t, func(c *Config) {
+		c.PasswordConnector = "test"
+		c.Now = time.Now
+		c.PasswordLoginThrottle = PasswordLoginThrottleConfig{
+			MaxFailures: 2,
+			Window:      time.Minute,
+			Delay:       time.Millisecond,
+		}
+	})
+	defer httpServer.Close()
+
+	mockConnectorDataTestStorage(t, s.storage)
+
+	makeReq := func(password string) int {
+		u, err := url.Parse(s.issuerURL.String())
+		require.NoError(t, err)
+
+		u.Path = path.Join(u.Path, "/token")
+		v := url.Values{}
+		v.Add("scope", "openid email offline_access")
+		v.Add("grant_type", "password")
+		v.Add("username", "test")
+		v.Add("password", password)
+
+		req, _ := http.NewRequest("POST", u.String(), bytes.NewBufferString(v.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded; param=value")
+		req.SetBasicAuth("test", "barfoo")
+
+		rr := httptest.NewRecorder()
+		s.ServeHTTP(rr, req)
+		return rr.Code
+	}
+
+	// The wrapped connector is what the grant uses. It must still implement
+	// RefreshConnector, which the password grant relies on for refresh tokens.
+	conn, err := s.getConnector(ctx, "test")
+	require.NoError(t, err)
+	_, wrapped := conn.Connector.(throttledPasswordRefresh)
+	require.True(t, wrapped, "password connector should be wrapped by the throttle")
+
+	require.Equal(t, 401, makeReq("invalid"))
+	require.Equal(t, 401, makeReq("invalid"))
+	// Throttled now: a wrong password is still rejected.
+	require.Equal(t, 401, makeReq("invalid"))
+	// The correct password is honored while throttled.
+	require.Equal(t, 200, makeReq("test"))
+}
+
 func TestHandlePassword_LocalPasswordDBClaims(t *testing.T) {
 	ctx := t.Context()
 

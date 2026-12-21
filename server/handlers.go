@@ -392,6 +392,11 @@ func (s *Server) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		scopes := parseScopes(authReq.Scopes)
 
 		identity, ok, err := pwConn.Login(r.Context(), scopes, username, password)
+		if errors.Is(err, ErrPasswordLoginRateLimited) {
+			s.logger.WarnContext(r.Context(), "password login rejected: throttle at capacity")
+			s.renderError(r, w, http.StatusTooManyRequests, "Too many login attempts. Please try again later.")
+			return
+		}
 		if err != nil {
 			s.logger.ErrorContext(r.Context(), "failed to login user", "err", err)
 			s.renderError(r, w, http.StatusInternalServerError, ErrMsgLoginError)
@@ -1226,6 +1231,11 @@ func (s *Server) handlePasswordGrant(w http.ResponseWriter, r *http.Request, cli
 	username := q.Get("username")
 	password := q.Get("password")
 	identity, ok, err := passwordConnector.Login(ctx, parseScopes(scopes), username, password)
+	if errors.Is(err, ErrPasswordLoginRateLimited) {
+		s.logger.WarnContext(r.Context(), "password grant rejected: throttle at capacity")
+		s.tokenErrHelper(w, "temporarily_unavailable", "Too many login attempts. Please try again later.", http.StatusTooManyRequests)
+		return
+	}
 	if err != nil {
 		s.logger.ErrorContext(r.Context(), "failed to login user", "err", err)
 		s.tokenErrHelper(w, errInvalidRequest, "Could not login user", http.StatusBadRequest)
